@@ -1,42 +1,21 @@
 ![](../../workflows/gds/badge.svg) ![](../../workflows/docs/badge.svg) ![](../../workflows/test/badge.svg) ![](../../workflows/fpga/badge.svg)
 
-# Tiny Tapeout Verilog Project Template
+# ISCPE-16: In-Situ Self-Configuring Protocol Engine (`1x1` Sky130 ASIC)
 
-- [Read the documentation for project](docs/info.md)
+**ISCPE-16** (`tt_um_lurayd_iscpe`) is an ultra-compact (`161 x 111.5 um`, `1x1` Tiny Tapeout Sky130 tile), **CPU-less and SRAM-less** hardware serial protocol inference, decoding, mimicry, transponder, and fault-injection ASIC running at 50 MHz.
 
-## What is Tiny Tapeout?
+- **Full Datasheet & Register Map:** [docs/info.md](docs/info.md)
+- **RTL Implementation:** [src/project.v](src/project.v)
+- **Cocotb Verification Suite:** [test/test.py](test/test.py)
 
-Tiny Tapeout is an educational project that aims to make it easier and cheaper than ever to get your digital and analog designs manufactured on a real chip.
+## Key Architectural Highlights
 
-To learn more and get started, visit https://tinytapeout.com.
-
-## Set up your Verilog project
-
-1. Add your Verilog files to the `src` folder.
-2. Edit the [info.yaml](info.yaml) and update information about your project, paying special attention to the `source_files` and `top_module` properties. If you are upgrading an existing Tiny Tapeout project, check out our [online info.yaml migration tool](https://tinytapeout.github.io/tt-yaml-upgrade-tool/).
-3. Edit [docs/info.md](docs/info.md) and add a description of your project.
-4. Adapt the testbench to your design. See [test/README.md](test/README.md) for more information.
-
-The GitHub action will automatically build the ASIC files using [LibreLane](https://www.zerotoasiccourse.com/terminology/librelane/).
-
-## Enable GitHub actions to build the results page
-
-- [Enabling GitHub Pages](https://tinytapeout.com/faq/#my-github-action-is-failing-on-the-pages-part)
-
-## Resources
-
-- [FAQ](https://tinytapeout.com/faq/)
-- [Digital design lessons](https://tinytapeout.com/digital_design/)
-- [Learn how semiconductors work](https://tinytapeout.com/siliwiz/)
-- [Join the community](https://tinytapeout.com/discord)
-- [Build your design locally](https://www.tinytapeout.com/guides/local-hardening/)
-
-## What next?
-
-- [Submit your design to the next shuttle](https://app.tinytapeout.com/).
-- Edit [this README](README.md) and explain your design, how it works, and how to test it.
-- Share your project on your social network of choice:
-  - LinkedIn [#tinytapeout](https://www.linkedin.com/search/results/content/?keywords=%23tinytapeout) [@TinyTapeout](https://www.linkedin.com/company/100708654/)
-  - Mastodon [#tinytapeout](https://chaos.social/tags/tinytapeout) [@matthewvenn](https://chaos.social/@matthewvenn)
-  - X (formerly Twitter) [#tinytapeout](https://twitter.com/hashtag/tinytapeout) [@tinytapeout](https://twitter.com/tinytapeout)
-  - Bluesky [@tinytapeout.com](https://bsky.app/profile/tinytapeout.com)
+1. **Hardware In-Situ Structural Inference (`LEARN`):**
+   - Rejects `< 3`-cycle EMI glitches via symmetric 3-FF hysteresis filters on `WIRE_DATA` (`uio[0]`) and `WIRE_AUX` (`uio[1]`).
+   - Auto-ranges a 4-decade prescaler (`/1`, `/4`, `/16`, `/64`) and infers timing without hardware dividers across **Async NRZ**, **Async PWM** (`T0H`/`T1H`/`T_slot`), **Stimulus-Response Latency (`RESP_DELAY`)**, and **Synchronous Clocked (`SCLK + MOSI`)** buses.
+   - Separates invariant framing/header/stop bits from variable payload bits in-situ (`STATIC_MASK = ~(ACC_AND ^ ACC_OR)`, `STATIC_VAL = ACC_AND`) with zero mask-copy flip-flops.
+2. **Single-Cycle Self-Reconfiguration:**
+   - **`RX_MATCH`:** Edge-resynchronized live validation + bit-serial variable payload extraction onto `uo_out[7:0]`.
+   - **`TX_MIMIC`:** Double-buffered zero-gap waveform synthesis (NRZ, PWM, Open-Drain, or Master `SCLK+MOSI`).
+   - **`AUTO_REPLY`:** Autonomous hardware transponder replying `RESP_DELAY` ticks after a valid incoming frame with zero MCU intervention.
+   - **`FUZZ`:** Cycle-accurate bit-flip or `+25%` pulse-stretch fault injection on any bit `0..15`.
