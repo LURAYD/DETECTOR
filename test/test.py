@@ -27,53 +27,50 @@ async def host_data_write(dut, val: int, wire_d: int = 1, wire_a: int = 1):
 
 
 async def read_reg(dut, reg_idx: int, wire_d: int = 1, wire_a: int = 1) -> int:
-    await host_cmd_write(dut, 0x0, reg_idx, wire_d=wire_d, wire_a=wire_a)
+    await host_cmd_write(dut, 0x0, reg_idx & 0x3, wire_d=wire_d, wire_a=wire_a)
     await ClockCycles(dut.clk, 2)
     return int(dut.uo_out.value)
 
 
-async def send_prop_nrz(dut, pay: int, tbit: int, glitch: bool = False, wire_a: int = 1):
-    # 14-bit frame: [0(start), 3'b101(hdr), pay[7:0], 0(ftr), 1(stop)]
-    frm = (1 << 13) | (0 << 12) | ((pay & 0xFF) << 4) | (0b101 << 1) | 0
-    for b in range(14):
+async def send_nrz_10b(dut, pay: int, tbit: int, glitch: bool = False, wire_a: int = 1):
+    # 10-bit frame: [0(start), pay[7:0], 1(stop)] => static_mask = 0x201
+    frm = (1 << 9) | ((pay & 0xFF) << 1) | 0
+    for b in range(10):
         bit_val = (frm >> b) & 1
         for c in range(tbit):
-            if glitch and b == 4 and c in (7, 8):
-                drv = bit_val ^ 1  # 2-cycle EMI spike rejected by 3-FF hysteresis!
-            else:
-                drv = bit_val
+            drv = (bit_val ^ 1) if (glitch and b == 3 and c in (5, 6)) else bit_val
             dut.uio_in.value = pack_uio(drv, wire_a)
             await ClockCycles(dut.clk, 1)
     dut.uio_in.value = pack_uio(1, wire_a)
 
 
-async def send_pwm_12b(dut, pay: int):
-    # 12-bit PWM frame (idle=0): 4-bit static header 0b1101 + 8-bit payload
-    frm = ((pay & 0xFF) << 4) | 0b1101
-    for b in range(12):
-        th = 34 if ((frm >> b) & 1) else 16
+async def send_pwm_10b(dut, pay: int):
+    # 10-bit PWM frame (idle=0): [2-bit static hdr 0b10, pay[7:0]]
+    frm = ((pay & 0xFF) << 2) | 0b10
+    for b in range(10):
+        th = 30 if ((frm >> b) & 1) else 12
         dut.uio_in.value = pack_uio(1, 1)
         await ClockCycles(dut.clk, th)
         dut.uio_in.value = pack_uio(0, 1)
-        await ClockCycles(dut.clk, 50 - th)
+        await ClockCycles(dut.clk, 44 - th)
     dut.uio_in.value = pack_uio(0, 1)
 
 
-async def send_sync_12b(dut, pay: int, half_clk: int = 10):
-    # 12-bit SPI-like clocked frame (CPOL=0, CPHA=0): 4-bit static cmd 0b0110 + 8-bit payload
-    frm = ((pay & 0xFF) << 4) | 0b0110
-    for b in range(12):
+async def send_sync_10b(dut, pay: int, half_clk: int = 8):
+    # 10-bit Synchronous clocked frame (CPOL=0): [2-bit static cmd 0b01, pay[7:0]]
+    frm = ((pay & 0xFF) << 2) | 0b01
+    for b in range(10):
         bit_val = (frm >> b) & 1
         dut.uio_in.value = pack_uio(bit_val, 0)
         await ClockCycles(dut.clk, half_clk)
-        dut.uio_in.value = pack_uio(bit_val, 1)  # Rising SCLK samples
+        dut.uio_in.value = pack_uio(bit_val, 1)
         await ClockCycles(dut.clk, half_clk)
     dut.uio_in.value = pack_uio(0, 0)
 
 
 @cocotb.test()
 async def test_nrz_learn_match_mimic_autoreply(dut):
-    dut._log.info("Start Test 1: Blind 14b NRZ + EMI Glitches + Learn/Match/Mimic/AutoReply")
+    dut._log.info("Test 1: Blind 10b NRZ + EMI Glitches + Learn/Match/Mimic/Fuzz/AutoReply")
     clock = Clock(dut.clk, 20, unit="ns")
     cocotb.start_soon(clock.start())
 
@@ -85,46 +82,40 @@ async def test_nrz_learn_match_mimic_autoreply(dut):
     dut.rst_n.value = 1
     await ClockCycles(dut.clk, 10)
 
-    # Start hardware LEARN: 4 frames, LTYPE_NRZ_RESP (0b10)
+    # Start hardware LEARN: LTYPE_NRZ_RESP (0b10)
     await host_cmd_write(dut, 0x2, 0b0010)
     await ClockCycles(dut.clk, 10)
 
-    # Calibration frame with EMI glitch
-    await send_prop_nrz(dut, 0x55, 32, glitch=True)
-    await ClockCycles(dut.clk, 200)
+    # Calibration frame with 2-cycle EMI glitch
+    await send_nrz_10b(dut, 0x55, 24, glitch=True)
+    await ClockCycles(dut.clk, 150)
 
-    # Frame 1 + secondary responder pulse 90 cycles after frame end
-    await send_prop_nrz(dut, 0x00, 32, glitch=True)
-    await ClockCycles(dut.clk, 90)
+    # Frame 1 + responder pulse 50 cycles after frame end
+    await send_nrz_10b(dut, 0x00, 24, glitch=True)
+    await ClockCycles(dut.clk, 50)
     dut.uio_in.value = pack_uio(1, 0)
-    await ClockCycles(dut.clk, 32)
+    await ClockCycles(dut.clk, 20)
     dut.uio_in.value = pack_uio(1, 1)
-    await ClockCycles(dut.clk, 120)
+    await ClockCycles(dut.clk, 80)
 
-    # Remaining 3 frames covering all 8 variable payload bits
     for p in (0xFF, 0xA5, 0x5A):
-        await send_prop_nrz(dut, p, 32, glitch=(p == 0xA5))
-        await ClockCycles(dut.clk, 200)
+        await send_nrz_10b(dut, p, 24, glitch=(p == 0xA5))
+        await ClockCycles(dut.clk, 150)
 
-    # Verify LEARN_DONE (uio_out[4])
-    assert (int(dut.uio_out.value) >> 4) & 1 == 1
+    assert (int(dut.uio_out.value) >> 4) & 1 == 1  # LEARN_DONE
 
+    cfg = await read_reg(dut, 1)
     t_bit = await read_reg(dut, 2)
-    cfg = await read_reg(dut, 3)
-    mask = ((await read_reg(dut, 7)) << 8) | (await read_reg(dut, 6))
-    val = ((await read_reg(dut, 9)) << 8) | (await read_reg(dut, 8))
-    resp = await read_reg(dut, 10)
+    mask_lo = await read_reg(dut, 3)
 
-    assert 31 <= t_bit <= 33
-    assert (cfg & 0x1F) == 14
-    assert (mask & 0x3FFF) == 0x300F
-    assert (val & 0x3FFF) == 0x200A
-    assert 95 <= resp <= 115
+    assert ((cfg >> 2) & 0xF) == 10
+    assert 23 <= t_bit <= 25
+    assert mask_lo == 0x01
 
-    # Switch to RX_MATCH (+3% baud drift + EMI glitch) and read extracted payload on reg 0
+    # Switch to RX_MATCH (+4% baud drift + EMI glitch) and read payload on reg 0
     await host_cmd_write(dut, 0x0, 0)
     await host_cmd_write(dut, 0x3, 0b0100)
-    await send_prop_nrz(dut, 0xC3, 33, glitch=True)
+    await send_nrz_10b(dut, 0xC3, 25, glitch=True)
     await ClockCycles(dut.clk, 40)
 
     assert (int(dut.uio_out.value) >> 5) & 1 == 1  # RX_VALID
@@ -134,88 +125,101 @@ async def test_nrz_learn_match_mimic_autoreply(dut):
     await host_cmd_write(dut, 0x4, 0b0000)
     await host_data_write(dut, 0x69)
 
-    # Wait for start bit (uio_out[0] == 0 while uio_oe[0] == 1)
     for _ in range(80):
         if (int(dut.uio_oe.value) & 1) == 1 and (int(dut.uio_out.value) & 1) == 0:
             break
         await ClockCycles(dut.clk, 1)
 
-    await ClockCycles(dut.clk, 16)
+    await ClockCycles(dut.clk, 12)
     captured = 0
-    for i in range(14):
+    for i in range(10):
         if int(dut.uio_out.value) & 1:
             captured |= 1 << i
-        if i < 13:
+        if i < 9:
             await ClockCycles(dut.clk, t_bit)
     await ClockCycles(dut.clk, 40)
-    assert captured == ((1 << 13) | (0 << 12) | (0x69 << 4) | (0b101 << 1) | 0)
+    assert captured == ((1 << 9) | (0x69 << 1) | 0)
+
+    # Inject bit-flip FUZZ on bit 2
+    await host_cmd_write(dut, 0x6, 2)
+    await host_data_write(dut, 0x69)
+    for _ in range(80):
+        if (int(dut.uio_oe.value) & 1) == 1 and (int(dut.uio_out.value) & 1) == 0:
+            break
+        await ClockCycles(dut.clk, 1)
+    await ClockCycles(dut.clk, 12)
+    fuzzed = 0
+    for i in range(10):
+        if int(dut.uio_out.value) & 1:
+            fuzzed |= 1 << i
+        if i < 9:
+            await ClockCycles(dut.clk, t_bit)
+    await ClockCycles(dut.clk, 40)
+    await host_cmd_write(dut, 0x8, 0)  # FUZZ OFF
+    assert fuzzed == (((1 << 9) | (0x69 << 1) | 0) ^ (1 << 2))
 
     # Autonomous hardware transponder (AUTO_REPLY)
     await host_cmd_write(dut, 0x5, 0b0000)
     await host_data_write(dut, 0xE7)
-    await send_prop_nrz(dut, 0x12, 32, glitch=False)
+    await send_nrz_10b(dut, 0x12, 24, glitch=False)
 
-    for _ in range(250):
+    for _ in range(220):
         if (int(dut.uio_oe.value) & 1) == 1 and (int(dut.uio_out.value) & 1) == 0:
             break
         await ClockCycles(dut.clk, 1)
 
-    await ClockCycles(dut.clk, 16)
+    await ClockCycles(dut.clk, 12)
     reply = 0
-    for i in range(14):
+    for i in range(10):
         if int(dut.uio_out.value) & 1:
             reply |= 1 << i
-        if i < 13:
+        if i < 9:
             await ClockCycles(dut.clk, t_bit)
     await ClockCycles(dut.clk, 60)
-    assert reply == ((1 << 13) | (0 << 12) | (0xE7 << 4) | (0b101 << 1) | 0)
+    assert reply == ((1 << 9) | (0xE7 << 1) | 0)
 
 
 @cocotb.test()
 async def test_pwm_and_sync_modes(dut):
-    dut._log.info("Start Test 2: Blind 12b PWM & 12b Synchronous Clocked Bus Inference")
+    dut._log.info("Test 2: Blind 10b PWM & 10b Synchronous Clocked Bus Inference")
     clock = Clock(dut.clk, 20, unit="ns")
     cocotb.start_soon(clock.start())
 
     dut.ena.value = 1
     dut.ui_in.value = 0
-    dut.uio_in.value = pack_uio(0, 1)  # PWM idle = 0
+    dut.uio_in.value = pack_uio(0, 1)
     dut.rst_n.value = 0
     await ClockCycles(dut.clk, 10)
     dut.rst_n.value = 1
     await ClockCycles(dut.clk, 10)
 
-    # 1. Learn 12-bit PWM protocol
+    # 1. Learn 10-bit PWM protocol
     await host_cmd_write(dut, 0x2, 0b0001, wire_d=0, wire_a=1)
     await ClockCycles(dut.clk, 20)
     for p in (0x55, 0x00, 0xFF, 0xA5, 0x5A):
-        await send_pwm_12b(dut, p)
-        await ClockCycles(dut.clk, 200)
+        await send_pwm_10b(dut, p)
+        await ClockCycles(dut.clk, 150)
 
-    sp0 = await read_reg(dut, 4, wire_d=0, wire_a=1)
-    sp1 = await read_reg(dut, 5, wire_d=0, wire_a=1)
-    cfg = await read_reg(dut, 3, wire_d=0, wire_a=1)
-    assert 15 <= sp0 <= 17
-    assert 33 <= sp1 <= 35
-    assert (cfg & 0x1F) == 12
+    cfg = await read_reg(dut, 1, wire_d=0, wire_a=1)
+    assert ((cfg >> 2) & 0xF) == 10
 
     await host_cmd_write(dut, 0x0, 0, wire_d=0, wire_a=1)
     await host_cmd_write(dut, 0x3, 0b0000, wire_d=0, wire_a=1)
-    await send_pwm_12b(dut, 0xB4)
+    await send_pwm_10b(dut, 0xB4)
     await ClockCycles(dut.clk, 40)
     assert int(dut.uo_out.value) == 0xB4
 
-    # 2. Learn 12-bit Synchronous Clocked protocol (CPOL=0)
+    # 2. Learn 10-bit Synchronous Clocked protocol (CPOL=0)
     dut.uio_in.value = pack_uio(0, 0)
     await ClockCycles(dut.clk, 20)
     await host_cmd_write(dut, 0x2, 0b0011, wire_d=0, wire_a=0)
     await ClockCycles(dut.clk, 20)
     for p in (0x00, 0xFF, 0xAA, 0x55):
-        await send_sync_12b(dut, p, half_clk=10)
-        await ClockCycles(dut.clk, 150)
+        await send_sync_10b(dut, p, half_clk=8)
+        await ClockCycles(dut.clk, 100)
 
     await host_cmd_write(dut, 0x0, 0, wire_d=0, wire_a=0)
     await host_cmd_write(dut, 0x3, 0b0000, wire_d=0, wire_a=0)
-    await send_sync_12b(dut, 0xD9, half_clk=10)
+    await send_sync_10b(dut, 0xD9, half_clk=8)
     await ClockCycles(dut.clk, 20)
     assert int(dut.uo_out.value) == 0xD9
