@@ -7,7 +7,7 @@ sections.
 
 ## How it works
 
-The **In-Situ Self-Configuring Protocol Engine (ISCPE-10)** (`tt_um_lurayd_iscpe`) is an ultra-compact (`~9,065 um^2` cell area, `1x1` Sky130 tile), CPU-less and SRAM-less hardware serial protocol inference, decoding, mimicry, transponder, and fault-injection ASIC running at 50 MHz.
+The **In-Situ Self-Configuring Protocol Engine (ISCPE-10)** (`tt_um_lurayd_iscpe`) is an ultra-compact (`~7,520 um^2` cell area, `1x1` Sky130 tile), CPU-less and SRAM-less hardware serial protocol inference, decoding, mimicry, transponder, and fault-injection ASIC running at 50 MHz.
 
 Instead of capturing raw signal timestamps into RAM and relying on a microcontroller to reverse-engineer framing in software, **ISCPE-10** performs **in-situ structural inference directly inside hardware registers** and reconfigures its own transceiver datapath in a single clock cycle:
 
@@ -40,12 +40,11 @@ A rising edge on `HOST_WR` (`uio[2]`) latches `ui_in[7:0]`. When `HOST_CMD` (`ui
 | :--- | :--- | :--- |
 | `0x0` | `CMD_SEL_REG` | `reg_sel[1:0]` readout mux on `uo_out[7:0]` |
 | `0x1` | `CMD_SET_IDLE` | Stop active transfer, enter `MODE_IDLE`, set `reg_sel[1:0]` |
-| `0x2` | `CMD_START_LEARN` | `[1:0]` = `00:NRZ, 01:PWM, 10:NRZ+RESP, 11:SYNC_CLK` |
+| `0x2` | `CMD_START_LEARN` | `[3]` = `len8_mode` (`0:10b, 1:8b`), `[1:0]` = `00:NRZ, 01:PWM, 10:NRZ+RESP, 11:SYNC_CLK` |
 | `0x3` | `CMD_MODE_RX_MATCH` | `[2]` = `auto_resync`, `[0]` = `err_tol` (`0..1`) |
 | `0x4` | `CMD_MODE_TX_MIMIC` | `[1]` = `drive_aux_clk`, `[0]` = `open_drain` |
 | `0x5` | `CMD_MODE_AUTO_REP` | `[1]` = `err_tol`, `[0]` = `open_drain` |
 | `0x6` | `CMD_FUZZ_BIT` | `fuzz_bit[2:0]` (`0..7` bit-invert fault) |
-| `0x7` | `CMD_FUZZ_TIME` | `fuzz_bit[2:0]` (`0..7` `2x` timing-stretch fault) |
 | `0x8` | `CMD_FUZZ_OFF` | Disable fault injection |
 
 When `HOST_CMD` (`uio[3]`) is `0`, `HOST_WR` queues an 8-bit TX payload byte into `tx_shadow[7:0]`. `uo_out[7:0]` outputs the register selected by `reg_sel[1:0]`:
